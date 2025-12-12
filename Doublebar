@@ -1,0 +1,230 @@
+Option Explicit
+
+Sub GroupBar_Chart()
+    Dim targetWB As Workbook
+    Dim ws As Worksheet, outWS As Worksheet
+    Dim rng As Range, col1 As Range, col2 As Range, ar As Range
+    Dim lastRow As Long, r As Long, i As Long, j As Long
+    Dim cat As String, grp As String
+    Dim catList() As String, grpList() As String
+    Dim catCount As Long, grpCount As Long
+    Dim counts() As Long
+    Dim ch As ChartObject
+    Dim totalCols As Long
+    Dim shtName As String
+
+    shtName = "Group Chart"
+
+    ' ===== check selection: allow any 2 columns (contiguous or not) =====
+    If TypeName(Selection) <> "Range" Then
+        MsgBox "Select two columns first.", vbExclamation
+        Exit Sub
+    End If
+
+    totalCols = 0
+    For Each ar In Selection.Areas
+        totalCols = totalCols + ar.Columns.Count
+    Next ar
+
+    If totalCols <> 2 Then
+        MsgBox "Please select EXACTLY two columns:" & vbCrLf & _
+               "• First column = categories (row headings, e.g. StudyGroup)" & vbCrLf & _
+               "• Second column = groups (Male/Female, Group A/B, etc.)", vbExclamation
+        Exit Sub
+    End If
+
+    ' determine the two selected columns
+    If Selection.Areas.Count = 1 Then
+        Set col1 = Selection.Columns(1)
+        Set col2 = Selection.Columns(2)
+    Else
+        Set col1 = Selection.Areas(1).Columns(1)
+        Set col2 = Selection.Areas(2).Columns(1)
+    End If
+
+    Set ws = col1.Worksheet
+    Set targetWB = ActiveWorkbook   ' use the workbook the user has active
+
+    ' last row = max used row of the two columns
+    lastRow = ws.Cells(ws.Rows.Count, col1.Column).End(xlUp).Row
+    If ws.Cells(ws.Rows.Count, col2.Column).End(xlUp).Row > lastRow Then
+        lastRow = ws.Cells(ws.Rows.Count, col2.Column).End(xlUp).Row
+    End If
+    If lastRow < 2 Then
+        MsgBox "Not enough data.", vbExclamation
+        Exit Sub
+    End If
+
+    ' build 2-column range (category + group) — not strictly required further on but kept
+    Set rng = ws.Range(ws.Cells(1, col1.Column), ws.Cells(lastRow, col1.Column))
+    Set rng = Union(rng, ws.Range(ws.Cells(1, col2.Column), ws.Cells(lastRow, col2.Column)))
+
+    ' ===== collect unique categories (first column), then sort =====
+    ReDim catList(0 To lastRow - 2)
+    catCount = 0
+    For r = 2 To lastRow
+        cat = Trim(ws.Cells(r, col1.Column).Value & "")
+        If cat <> "" Then
+            If Not InArray(catList, catCount, cat) Then
+                catList(catCount) = cat
+                catCount = catCount + 1
+            End If
+        End If
+    Next r
+    If catCount = 0 Then
+        MsgBox "No valid categories found.", vbExclamation
+        Exit Sub
+    End If
+    ReDim Preserve catList(0 To catCount - 1)
+    BubbleSort catList
+
+    ' ===== collect unique groups (second column) =====
+    ReDim grpList(0 To lastRow - 2)
+    grpCount = 0
+    For r = 2 To lastRow
+        grp = Trim(ws.Cells(r, col2.Column).Value & "")
+        If grp <> "" Then
+            If Not InArray(grpList, grpCount, grp) Then
+                grpList(grpCount) = grp
+                grpCount = grpCount + 1
+            End If
+        End If
+    Next r
+    If grpCount = 0 Then
+        MsgBox "No valid groups found.", vbExclamation
+        Exit Sub
+    End If
+    ReDim Preserve grpList(0 To grpCount - 1)
+
+    ' ===== count frequencies for each (category, group) =====
+    ReDim counts(0 To catCount - 1, 0 To grpCount - 1)
+    For r = 2 To lastRow
+        cat = Trim(ws.Cells(r, col1.Column).Value & "")
+        grp = Trim(ws.Cells(r, col2.Column).Value & "")
+        If cat <> "" And grp <> "" Then
+            For i = 0 To catCount - 1
+                If catList(i) = cat Then
+                    For j = 0 To grpCount - 1
+                        If grpList(j) = grp Then
+                            counts(i, j) = counts(i, j) + 1
+                            Exit For
+                        End If
+                    Next j
+                    Exit For
+                End If
+            Next i
+        End If
+    Next r
+
+    ' ===== create / reset output sheet in the ActiveWorkbook =====
+    Application.DisplayAlerts = False
+    On Error Resume Next
+    If SheetExists(targetWB, shtName) Then
+        targetWB.Sheets(shtName).Delete
+    End If
+    On Error GoTo 0
+    Application.DisplayAlerts = True
+
+    Set outWS = targetWB.Sheets.Add(After:=targetWB.Sheets(targetWB.Sheets.Count))
+    outWS.Name = shtName
+
+    ' ===== write contingency table =====
+    outWS.Cells(1, 1).Value = ws.Cells(1, col1.Column).Value   ' first column header
+
+    For j = 0 To grpCount - 1
+        outWS.Cells(1, j + 2).Value = grpList(j)
+    Next j
+    outWS.Cells(1, grpCount + 2).Value = "Grand Total"
+
+    Dim rowTotal As Long
+    For i = 0 To catCount - 1
+        outWS.Cells(i + 2, 1).Value = catList(i)
+        rowTotal = 0
+        For j = 0 To grpCount - 1
+            outWS.Cells(i + 2, j + 2).Value = counts(i, j)
+            rowTotal = rowTotal + counts(i, j)
+        Next j
+        outWS.Cells(i + 2, grpCount + 2).Value = rowTotal
+    Next i
+
+    outWS.Cells(catCount + 2, 1).Value = "Grand Total"
+    For j = 0 To grpCount - 1
+        outWS.Cells(catCount + 2, j + 2).FormulaR1C1 = _
+            "=SUM(R2C" & (j + 2) & ":R" & (catCount + 1) & "C" & (j + 2) & ")"
+    Next j
+    outWS.Cells(catCount + 2, grpCount + 2).FormulaR1C1 = _
+        "=SUM(R2C" & (grpCount + 2) & ":R" & (catCount + 1) & "C" & (grpCount + 2) & ")"
+
+    With outWS.Range("A1", outWS.Cells(1, grpCount + 2))
+        .Font.Bold = True
+        .Interior.Color = RGB(200, 200, 200)
+    End With
+    outWS.Columns.AutoFit
+
+    ' ===== create grouped (clustered) column chart =====
+    Set ch = outWS.ChartObjects.Add( _
+                Left:=100, _
+                Top:=outWS.Cells(catCount + 5, 1).Top, _
+                Width:=650, Height:=350)
+
+    With ch.Chart
+        .SetSourceData outWS.Range("A1", outWS.Cells(catCount + 1, grpCount + 1))
+        .PlotBy = xlColumns
+        .ChartType = xlColumnClustered
+
+        ' use ChartGroups for overlap/gap
+        On Error Resume Next
+        .ChartGroups(1).Overlap = -40
+        .ChartGroups(1).GapWidth = 220
+        On Error GoTo 0
+
+        .HasTitle = True
+        .ChartTitle.Text = ws.Cells(1, col1.Column).Value & " by " & ws.Cells(1, col2.Column).Value
+
+        .HasLegend = False          ' no legend if you prefer
+        .ApplyDataLabels
+        .Axes(xlCategory).TickLabels.Orientation = 0
+    End With
+
+    ' ensure the new sheet in the active workbook is visible and activated
+    outWS.Visible = xlSheetVisible
+    targetWB.Activate
+    outWS.Activate
+
+    MsgBox "Contingency table and grouped bar chart created in '" & targetWB.Name & " - " & shtName & "'.", vbInformation
+End Sub
+
+' ===== helper: membership in array =====
+Function InArray(arr() As String, count As Long, val As String) As Boolean
+    Dim i As Long
+    For i = 0 To count - 1
+        If arr(i) = val Then
+            InArray = True
+            Exit Function
+        End If
+    Next i
+End Function
+
+' ===== helper: bubble sort strings =====
+Sub BubbleSort(arr() As String)
+    Dim i As Long, j As Long
+    Dim temp As String
+    For i = LBound(arr) To UBound(arr) - 1
+        For j = i + 1 To UBound(arr)
+            If arr(i) > arr(j) Then
+                temp = arr(i)
+                arr(i) = arr(j)
+                arr(j) = temp
+            End If
+        Next j
+    Next i
+End Sub
+
+' ===== helper: sheet exists in wb =====
+Function SheetExists(wb As Workbook, shtName As String) As Boolean
+    Dim s As Worksheet
+    On Error Resume Next
+    Set s = wb.Worksheets(shtName)
+    On Error GoTo 0
+    SheetExists = Not s Is Nothing
+End Function

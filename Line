@@ -1,0 +1,208 @@
+Option Explicit
+
+Sub LineChart_Averages_Diagnostics()
+    Dim ws As Worksheet, outWS As Worksheet
+    Dim selCols As Range, oneCol As Range
+    Dim firstCol As Long, lastRow As Long
+    Dim r As Long, i As Long, c As Long, colIndex As Long
+    Dim grp As String
+    Dim grpList() As String
+    Dim grpCount As Long
+    Dim sums() As Double, cnts() As Long
+    Dim nVars As Long
+    Dim v As Variant
+    Dim found As Boolean
+    Dim ch As ChartObject
+    Dim colNum As Long
+    Dim totalDataPoints As Long
+
+    ' ------------- selection sanity -------------
+    If TypeName(Selection) <> "Range" Then
+        MsgBox "Select at least ONE numeric column (do not select column A).", vbExclamation
+        Exit Sub
+    End If
+
+    Set ws = ActiveSheet
+
+    ' build union of selected numeric columns, EXCLUDING column A (Parity)
+    For Each oneCol In Selection.Areas
+        For Each oneCol In oneCol.Columns
+            If oneCol.Column <> 1 Then
+                If selCols Is Nothing Then
+                    Set selCols = oneCol
+                Else
+                    Set selCols = Union(selCols, oneCol)
+                End If
+            End If
+        Next oneCol
+    Next oneCol
+
+    If selCols Is Nothing Then
+        MsgBox "No numeric columns selected (Parity in column A is for grouping only).", vbExclamation
+        Exit Sub
+    End If
+
+    nVars = selCols.Columns.Count
+
+    ' group column ALWAYS col A
+    firstCol = 1
+    lastRow = ws.Cells(ws.Rows.Count, firstCol).End(xlUp).Row
+    If lastRow < 2 Then
+        MsgBox "Not enough data (no groups found in column A).", vbExclamation
+        Exit Sub
+    End If
+
+    ' collect unique groups from column A (rows 2..lastRow)
+    ReDim grpList(0 To lastRow - 2)
+    grpCount = 0
+    For r = 2 To lastRow
+        grp = Trim(CStr(ws.Cells(r, firstCol).Value))
+        If grp <> "" Then
+            found = False
+            For i = 0 To grpCount - 1
+                If grpList(i) = grp Then
+                    found = True
+                    Exit For
+                End If
+            Next i
+            If Not found Then
+                grpList(grpCount) = grp
+                grpCount = grpCount + 1
+            End If
+        End If
+    Next r
+
+    If grpCount = 0 Then
+        MsgBox "No valid groups found in column A.", vbExclamation
+        Exit Sub
+    End If
+
+    ReDim Preserve grpList(0 To grpCount - 1)
+    BubbleSortStrings grpList
+
+    ' prepare arrays
+    ReDim sums(0 To grpCount - 1, 0 To nVars - 1)
+    ReDim cnts(0 To grpCount - 1, 0 To nVars - 1)
+
+    ' accumulate using absolute column numbers (robust for disjoint selections)
+    colIndex = 0
+    totalDataPoints = 0
+    For Each oneCol In selCols.Columns
+        colNum = oneCol.Column
+        For r = 2 To lastRow
+            grp = Trim(CStr(ws.Cells(r, firstCol).Value))
+            v = ws.Cells(r, colNum).Value
+            If grp <> "" Then
+                For i = 0 To grpCount - 1
+                    If grpList(i) = grp Then
+                        If Len(Trim(CStr(v))) > 0 And IsNumeric(v) Then
+                            sums(i, colIndex) = sums(i, colIndex) + CDbl(v)
+                            cnts(i, colIndex) = cnts(i, colIndex) + 1
+                            totalDataPoints = totalDataPoints + 1
+                        End If
+                        Exit For
+                    End If
+                Next i
+            End If
+        Next r
+        colIndex = colIndex + 1
+    Next oneCol
+
+    ' delete existing sheet if present
+    Application.DisplayAlerts = False
+    On Error Resume Next
+    ThisWorkbook.Sheets("linechart").Delete
+    On Error GoTo 0
+    Application.DisplayAlerts = True
+
+    Set outWS = ThisWorkbook.Sheets.Add(After:=ThisWorkbook.Sheets(ThisWorkbook.Sheets.Count))
+    outWS.Name = "linechart"
+
+    ' header: groups across (row 1)
+    outWS.Cells(1, 1).Value = ""
+    For i = 0 To grpCount - 1
+        outWS.Cells(1, i + 2).Value = grpList(i)
+    Next i
+
+    ' row labels from selected numeric headers (assumes header in row 1 of source sheet)
+    colIndex = 0
+    For Each oneCol In selCols.Columns
+        outWS.Cells(colIndex + 2, 1).Value = "Average of " & CStr(ws.Cells(1, oneCol.Column).Value)
+        colIndex = colIndex + 1
+    Next oneCol
+
+    ' fill averages
+    For i = 0 To grpCount - 1
+        For c = 0 To nVars - 1
+            If cnts(i, c) > 0 Then
+                outWS.Cells(c + 2, i + 2).Value = sums(i, c) / cnts(i, c)
+            Else
+                outWS.Cells(c + 2, i + 2).Value = ""
+            End If
+        Next c
+    Next i
+
+    outWS.Columns.AutoFit
+
+    ' --- diagnostics area (to help you see what's happening) ---
+    outWS.Range("A" & (nVars + 5)).Value = "DIAGNOSTICS"
+    outWS.Range("A" & (nVars + 6)).Value = "Groups found:"
+    outWS.Range("B" & (nVars + 6)).Value = grpCount
+    outWS.Range("A" & (nVars + 7)).Value = "Variables (selected cols):"
+    outWS.Range("B" & (nVars + 7)).Value = nVars
+    outWS.Range("A" & (nVars + 8)).Value = "Total numeric values counted:"
+    outWS.Range("B" & (nVars + 8)).Value = totalDataPoints
+
+    ' also write the raw sums & counts for first few cells so you can inspect
+    outWS.Range("A" & (nVars + 10)).Value = "Raw sums (rows = variables, cols = groups):"
+    For c = 0 To grpCount - 1
+        outWS.Cells(nVars + 11, c + 2).Value = grpList(c)
+    Next c
+    For r = 0 To nVars - 1
+        outWS.Cells(nVars + 12 + r, 1).Value = "Var " & (r + 1)
+        For c = 0 To grpCount - 1
+            outWS.Cells(nVars + 12 + r, c + 2).Value = sums(c, r) ' NOTE: transpose to show clearly
+        Next c
+    Next r
+
+    ' create the chart from the averages table (groups across columns, variables down rows)
+    Set ch = outWS.ChartObjects.Add( _
+        Left:=50, Top:=outWS.Cells(nVars + 3, 1).Top, Width:=700, Height:=360)
+
+    With ch.Chart
+        .SetSourceData Source:=outWS.Range(outWS.Cells(1, 1), outWS.Cells(nVars + 1, grpCount + 1))
+        .ChartType = xlLineMarkers
+        .HasTitle = True
+        .ChartTitle.Text = "Average of selected variables by " & CStr(ws.Cells(1, 1).Value)
+        .HasLegend = True
+        .Legend.Position = xlLegendPositionBottom
+    End With
+
+    outWS.Activate
+
+    ' final user info
+    Dim msg As String
+    msg = "linechart sheet created." & vbCrLf & _
+          "Groups: " & grpCount & vbCrLf & _
+          "Variables: " & nVars & vbCrLf & _
+          "Numeric values counted: " & totalDataPoints & vbCrLf & vbCrLf & _
+          "If Numeric values counted = 0 then check:" & vbCrLf & _
+          "- Are the numeric columns selected (not column A)?" & vbCrLf & _
+          "- Are numeric cells actually numeric (not text)?"
+    MsgBox msg, vbInformation, "Done"
+
+End Sub
+
+Sub BubbleSortStrings(arr() As String)
+    Dim i As Long, j As Long
+    Dim temp As String
+    For i = LBound(arr) To UBound(arr) - 1
+        For j = i + 1 To UBound(arr)
+            If arr(i) > arr(j) Then
+                temp = arr(i)
+                arr(i) = arr(j)
+                arr(j) = temp
+            End If
+        Next j
+    Next i
+End Sub
